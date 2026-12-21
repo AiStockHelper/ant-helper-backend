@@ -71,6 +71,29 @@ check() {
   echo "ERROR messages (count, digits/emails masked):"
   sudo journalctl -u ant-backend --since "$since" --no-pager 2>/dev/null | grep ' ERROR ' | sed -E 's/^.* ERROR //; s/\x1b\[[0-9;]*m//g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/EMAIL/g; s/[0-9]+/N/g' | cut -c1-140 | sort | uniq -c | sort -rn | head -6 || true
   section "prediction"
+  section "trade failure categories (7 days, no raw messages)"
+  sudo journalctl -u ant-backend --since '7 days ago' --no-pager 2>/dev/null | python3 -c '
+import sys, collections, re
+rules = {
+ "order_call_limit": "한 번의 답변에서 만들 수 있는 주문 수를 초과",
+ "market_closed": "운영 시간이 아닙니다",
+ "order_amount_limit": "1회 주문 한도",
+ "missing_quantity": "수량 또는 금액을 알려",
+ "insufficient_holdings": "보유 수량",
+ "tool_failure": "도구 place_order 실패",
+ "unexpected_tool_failure": "도구 place_order 실행 중 예기치 않은 오류",
+ "stock_not_found": "종목을 찾을 수 없습니다",
+}
+counts = collections.Counter()
+codes = collections.Counter()
+for line in sys.stdin:
+ for key, marker in rules.items():
+  if marker in line: counts[key] += 1
+ for code in re.findall(r"\b(?:EGW[0-9]{5}|APBK[0-9]{4}|[A-Z]-[0-9]{3})\b", line): codes[code] += 1
+for k in rules: print(k, counts[k])
+for k, n in codes.most_common(20): print("error_code", k, n)
+'
+  section "prediction"
   printf 'service: %s  health: %s\n' "$(systemctl is-active ant-prediction)" "$(curl -s -m 5 http://127.0.0.1:8000/health || echo down)"
   section "nginx"
   printf 'service: %s\n' "$(systemctl is-active nginx)"

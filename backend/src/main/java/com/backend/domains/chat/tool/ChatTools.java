@@ -65,6 +65,7 @@ public class ChatTools {
 	private final TradingService tradingService;
 	private final TradePlanner planner;
 	private final ActionService actionService;
+	private final com.backend.domains.chat.BulkSellService bulkSell;
 	private final AgentTaskService agentTasks;
 	private final AgentTradingService agentTrading;
 	private final SkillRegistry skills;
@@ -355,6 +356,27 @@ public class ChatTools {
 	}
 
 	// ─────────────────────────── 주문 ───────────────────────────
+
+	@Tool(name = "prepare_sell_all", description = "사용자가 명시적으로 '보유 주식 모두 매도', '전량 매도'를 요청했을 때만 사용합니다. "
+		+ "현재 선택된 계좌의 국내·미국 잔고에서 매도 가능 수량을 직접 읽고 종목별 매도 확인 카드를 만듭니다. "
+		+ "모의·실전 모두 카드 승인 전에는 주문하지 않습니다. place_order를 반복 호출하지 말고 이 도구를 한 번만 호출하세요. "
+		+ "다른 계좌는 포함하지 않습니다. 실패·장외·매도불가 종목과 해외 조회 불가 여부를 반드시 사용자에게 알리세요.")
+	public Object prepareSellAll(ToolContext ctx) {
+		ChatSession s = session(ctx);
+		if (!s.allowBulkSellPreparation()) {
+			return map("status", "NOT_PREPARED", "message", "이미 주문을 준비했거나 자동 실행 중입니다. 중복 방지를 위해 새 전량 매도 카드를 만들지 않았습니다.");
+		}
+		var prepared = bulkSell.prepare(s.account());
+		for (Plan plan : prepared.plans()) {
+			s.action(actionService.createOrderAction(s.account(), s.conversationId(), s.assistantMessageId(), plan));
+		}
+		s.summary("전량 매도 확인 카드 " + prepared.plans().size() + "건");
+		return map("status", prepared.plans().isEmpty() ? "NO_ORDERS_PREPARED" : "PENDING_USER_APPROVAL",
+			"preparedCount", prepared.plans().size(), "skipped", prepared.skipped(),
+			"overseasUnavailable", prepared.overseasUnavailable(),
+			"message", "아직 주문하지 않았습니다. 선택한 계좌의 종목별 확인 카드를 승인해야 매도 주문이 나갑니다. "
+				+ "누락·실패 종목이 있으면 전부 처리됐다고 말하지 마세요. 해외 잔고가 조회되지 않았다면 해외 주식은 포함되지 않았다고 알리세요.");
+	}
 
 	@Tool(name = "place_order", description = "주식을 매수/매도 주문합니다. 사용자가 명확하게 주문을 요청했을 때만 호출하세요. "
 		+ "수량(quantity) 또는 금액(amount) 중 하나는 반드시 있어야 하며, 없으면 사용자에게 먼저 물어보세요. "

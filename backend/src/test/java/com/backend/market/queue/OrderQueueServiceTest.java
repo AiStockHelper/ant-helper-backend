@@ -62,7 +62,7 @@ class OrderQueueServiceTest {
 		trading = mock(TradingService.class);
 		cap = mock(DailyOrderCap.class);
 		props = new AppProperties();
-		queue = new OrderQueueService(repo, trading, cap, props, new TransactionTemplate(mock(PlatformTransactionManager.class)));
+		queue = new OrderQueueService(repo, trading, cap, props, new TransactionTemplate(mock(PlatformTransactionManager.class)), mock(org.springframework.context.ApplicationEventPublisher.class));
 		account = account(AccountType.REAL_TRADE);
 	}
 
@@ -90,6 +90,10 @@ class OrderQueueServiceTest {
 		return new InvalidApiRequestException("{\"rt_cd\":\"1\",\"msg_cd\":\"EGW00201\",\"msg1\":\"초당 거래건수를 초과하였습니다.\"}", 500);
 	}
 
+	private static KisClientException noResponse() {
+		return new InvalidApiRequestException("Failed to get response from server. (timed out)", new java.io.IOException("timed out"));
+	}
+
 	@Test
 	void successIsRecordedWithOrderNo() {
 		when(trading.sendOrder(any(), any())).thenReturn(ok("0001234"));
@@ -104,8 +108,8 @@ class OrderQueueServiceTest {
 	}
 
 	@Test
-	void transientFailureIsQueuedForRetryWithBackoff() {
-		when(trading.sendOrder(any(), any())).thenThrow(rateLimit());
+	void noResponseIsQueuedForRetryAfterTenSeconds() {
+		when(trading.sendOrder(any(), any())).thenThrow(noResponse());
 		OrderOutcome out = queue.place(account, plan(), OrderSource.chat(9L, 3L));
 		assertThat(out.success()).isFalse();
 		assertThat(out.pending()).isTrue();
@@ -113,23 +117,21 @@ class OrderQueueServiceTest {
 		assertThat(r.getStatus()).isEqualTo(KisOrderRequest.Status.RETRY_WAIT);
 		assertThat(r.getAttempts()).isEqualTo(1);
 		assertThat(r.getNextAttemptAt()).isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Seoul")));
-		assertThat(r.getFailureKind()).isEqualTo(KisFailure.RATE_LIMIT);
+		assertThat(r.getFailureKind()).isEqualTo(KisFailure.NETWORK);
 		verify(cap, never()).release(any(), any());   // 아직 주문이 살아 있으므로 한도는 계속 잡아 둔다
 	}
 
 	@Test
 	void givesUpAfterTenRetriesAndShowsInFailedList() {
-		when(trading.sendOrder(any(), any())).thenThrow(rateLimit());
+		when(trading.sendOrder(any(), any())).thenThrow(noResponse());
 		queue.place(account, plan(), OrderSource.chat(9L, 3L));
 		Long id = only().getId();
 		for (int retry = 1; retry <= KisLimits.ORDER_MAX_RETRIES; retry++) {
 			Attempt a = queue.attempt(id, account);
-			if (retry < KisLimits.ORDER_MAX_RETRIES) {
-				assertThat(a.state()).as("retry %d", retry).isEqualTo(State.RETRY);
-			} else {
-				assertThat(a.state()).isEqualTo(State.FAILED);
-			}
+			assertThat(a.state()).as("retry %d", retry).isEqualTo(State.RETRY);
 		}
+		// 최종 무응답도 접수 여부를 확인한 뒤 종료한다. 실제 스케줄러가 조회 후 이 경로를 호출한다.
+		assertThat(queue.attempt(id, account).state()).isEqualTo(State.FAILED);
 		KisOrderRequest r = only();
 		assertThat(r.getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
 		assertThat(r.getAttempts()).isEqualTo(1 + KisLimits.ORDER_MAX_RETRIES);
@@ -139,7 +141,7 @@ class OrderQueueServiceTest {
 
 	@Test
 	void retrySucceedsLater() {
-		when(trading.sendOrder(any(), any())).thenThrow(rateLimit()).thenThrow(rateLimit()).thenReturn(ok("77"));
+		when(trading.sendOrder(any(), any())).thenThrow(noResponse()).thenThrow(noResponse()).thenReturn(ok("77"));
 		queue.place(account, plan(), OrderSource.chat(9L, 3L));
 		Long id = only().getId();
 		assertThat(queue.attempt(id, account).state()).isEqualTo(State.RETRY);
@@ -151,7 +153,7 @@ class OrderQueueServiceTest {
 	}
 
 	@Test
-	void businessRejectionFailsImmediatelyAndFreesTheDailyLimit() {
+	void businessErrorResponseEndsImmediately() {
 		when(trading.sendOrder(any(), any())).thenThrow(new KisClientException("모의투자 주문가능금액이 부족합니다."));
 		OrderOutcome out = queue.place(account, plan(), OrderSource.chat(9L, 3L));
 		assertThat(out.success()).isFalse();
@@ -163,22 +165,22 @@ class OrderQueueServiceTest {
 	}
 
 	@Test
-	void rejectionsAreRetriedWhenConfigured() {
+	void legacyConfigurationCannotEnableRetriesForErrorResponses() {
 		props.getTrading().setRetryRejectedOrders(true);
 		when(trading.sendOrder(any(), any())).thenThrow(new KisClientException("거절"));
 		OrderOutcome out = queue.place(account, plan(), OrderSource.chat(9L, 3L));
-		assertThat(out.pending()).isTrue();
-		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.RETRY_WAIT);
+		assertThat(out.pending()).isFalse();
+		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
 	}
 
 	@Test
-	void agentOrdersAreNeverRetriedBehindTheirBack() {
-		when(trading.sendOrder(any(), any())).thenThrow(rateLimit());
+	void agentOrdersAlsoWaitForRetry() {
+		when(trading.sendOrder(any(), any())).thenThrow(noResponse());
 		OrderOutcome out = queue.place(account, plan(), OrderSource.agent(4L, 8L, "상승 예측"));
-		assertThat(out.pending()).isFalse();
+		assertThat(out.pending()).isTrue();
 		assertThat(out.success()).isFalse();
-		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
-		verify(cap).release(any(), any());
+		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.RETRY_WAIT);
+		verify(cap, never()).release(any(), any());
 	}
 
 	@Test
@@ -204,5 +206,61 @@ class OrderQueueServiceTest {
 		queue.place(account, plan(), OrderSource.chat(9L, 3L));
 		assertThat(only().getFailureKind()).isEqualTo(KisFailure.NETWORK);
 		assertThat(only().getFailureKind().isAmbiguous()).isTrue();
+	}
+
+	@Test
+	void aFalseResponseIsNotMistakenForSuccess() {
+		when(trading.sendOrder(any(), any())).thenReturn(new OrderOutcome(false, "거절", null, "BUY", "005930", "삼성전자",
+			Market.KRX, Market.KRX.currency(), 3, null));
+		assertThat(queue.place(account, plan(), OrderSource.manual()).pending()).isFalse();
+		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
+		assertThat(only().getResponseHistory()).contains("attempt=1");
+	}
+
+	@Test
+	void successIsNeverSentAgainAndResponsesAreRetained() {
+		when(trading.sendOrder(any(), any())).thenThrow(noResponse()).thenReturn(ok("77"));
+		queue.place(account, plan(), OrderSource.manual());
+		queue.attempt(only().getId(), account);
+		queue.attempt(only().getId(), account);
+		verify(trading, org.mockito.Mockito.times(2)).sendOrder(any(), any());
+		assertThat(only().retryCount()).isEqualTo(1);
+		assertThat(only().getResponseHistory()).contains("attempt=1", "attempt=2", "ACCEPTED", "orderNo=77");
+	}
+
+	@Test
+	void invalidatedRequestsCannotBeSentAnEleventhTime() {
+		when(trading.sendOrder(any(), any())).thenThrow(noResponse());
+		queue.place(account, plan(), OrderSource.manual());
+		for (int i = 0; i < 15; i++) queue.attempt(only().getId(), account);
+		verify(trading, org.mockito.Mockito.times(10)).sendOrder(any(), any());
+		assertThat(only().getAttempts()).isEqualTo(10);
+		assertThat(only().retryCount()).isEqualTo(9);
+		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
+	}
+
+	@Test
+	void rateLimitErrorResponseIsRecordedAndNeverResent() {
+		when(trading.sendOrder(any(), any())).thenThrow(rateLimit());
+		OrderOutcome out = queue.place(account, plan(), OrderSource.manual());
+		assertThat(out.pending()).isFalse();
+		assertThat(out.message()).contains("EGW00201");
+		queue.attempt(only().getId(), account);
+		verify(trading, org.mockito.Mockito.times(1)).sendOrder(any(), any());
+		assertThat(only().getResponseHistory()).contains("INVALID/RATE_LIMIT");
+	}
+
+	@Test
+	void serverErrorResponseIsNotTreatedAsNoResponse() {
+		when(trading.sendOrder(any(), any())).thenThrow(new InvalidApiRequestException("server error", 503));
+		assertThat(queue.place(account, plan(), OrderSource.manual()).pending()).isFalse();
+		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
+	}
+
+	@Test
+	void errorBodyMentioningTimeoutIsStillAnErrorResponse() {
+		when(trading.sendOrder(any(), any())).thenThrow(new InvalidApiRequestException("KIS 오류 응답: 요청이 너무 오래 걸려 실패", 200));
+		assertThat(queue.place(account, plan(), OrderSource.manual()).pending()).isFalse();
+		assertThat(only().getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
 	}
 }

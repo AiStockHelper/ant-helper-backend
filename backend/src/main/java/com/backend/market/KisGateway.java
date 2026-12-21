@@ -135,6 +135,8 @@ public class KisGateway {
 		credentials.setRestLimitPerSecond(KisLimits.perSecond(paper));
 		Configuration config = new Configuration(
 			paper ? com.backend.order.kis.enums.AccountType.PAPER_TRADE : com.backend.order.kis.enums.AccountType.REAL_TRADE);
+		// HTTP 클라이언트의 숨은 무응답 재전송(기본 5회)을 금지한다. 주문 재시도는 원장에서만 관리한다.
+		config.setHttpTimeoutMaxRetries(1);
 		if (baseUrlOverride != null && !baseUrlOverride.isBlank()) {
 			config.setHttpHost(baseUrlOverride.trim());
 		}
@@ -147,7 +149,9 @@ public class KisGateway {
 		if (rtCd != null && !"0".equals(rtCd)) {
 			String msg = read(result, "getMsg1");
 			log.warn("KIS 응답 오류 rt_cd={} msg_cd={} msg1={}", rtCd, read(result, "getMsgCd"), msg);
-			throw new KisClientException(msg == null || msg.isBlank() ? "한국투자증권 요청이 실패했습니다." : msg);
+			throw new com.backend.order.kis.kis_client.exception.InvalidApiRequestException(
+				"KIS 오류 응답 [" + read(result, "getMsgCd") + "] "
+					+ (msg == null || msg.isBlank() ? "한국투자증권 요청이 실패했습니다." : msg), 200);
 		}
 		return result;
 	}

@@ -62,6 +62,7 @@ public class AgentTradingService {
 	private final TradingService tradingService;
 	private final Json json;
 	private final TransactionTemplate tx;
+	private final com.backend.market.queue.KisOrderRequestRepository orderRequests;
 
 	private final Map<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
 
@@ -120,6 +121,7 @@ public class AgentTradingService {
 	// ─────────────────────────── 주문 ───────────────────────────
 
 	public OrderOutcome buy(AgentTask task, MemberAccount account, Plan plan, String reason) {
+		requireNoPendingOrder(account);
 		Limits lim = limitsOf(task);
 		if (lim == null) {
 			requirePaper(account);
@@ -181,6 +183,7 @@ public class AgentTradingService {
 	}
 
 	public OrderOutcome sell(AgentTask task, MemberAccount account, Plan plan, String reason) {
+		requireNoPendingOrder(account);
 		Limits lim = limitsOf(task);
 		if (lim == null) {
 			requirePaper(account);
@@ -218,6 +221,14 @@ public class AgentTradingService {
 
 	private static BigDecimal priceOf(Plan plan) {
 		return plan.limitPrice() != null ? plan.limitPrice() : plan.refPrice();
+	}
+
+	private void requireNoPendingOrder(MemberAccount account) {
+		if (orderRequests.existsByAccountIdAndSourceTypeAndStatusIn(account.getId(), OrderSource.Type.AGENT,
+			java.util.List.of(com.backend.market.queue.KisOrderRequest.Status.SENDING, com.backend.market.queue.KisOrderRequest.Status.RETRY_WAIT))
+			|| orderRequests.existsByAccountIdAndSourceTypeAndManualReviewRequiredTrue(account.getId(), OrderSource.Type.AGENT)) {
+			throw ApiException.of(ErrorCode.ORDER_INVALID, "자동매매 주문 재시도 중입니다. 중복 주문 방지를 위해 결과를 기다립니다.");
+		}
 	}
 
 	private static void requirePaper(MemberAccount account) {

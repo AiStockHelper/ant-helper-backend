@@ -389,6 +389,7 @@ public class ChatTools {
 		@ToolParam(description = "주문 금액(해당 종목 통화 기준: 국내 원, 미국 달러). 수량을 모를 때 사용", required = false) Double amount,
 		@ToolParam(description = "지정가. 생략하면 국내는 시장가, 미국은 현재가 기준 지정가", required = false) Double price,
 		@ToolParam(description = "시장(KRX, NASDAQ, NYSE, AMEX). 모르면 생략", required = false) String market,
+		@ToolParam(description = "주문 방식 MARKET(시장가, 기본) 또는 LIMIT(지정가, price 필수). 미국 MARKET은 현재가 근처 지정가로 변환", required = false) String orderType,
 		ToolContext ctx
 	) {
 		ChatSession s = session(ctx);
@@ -396,7 +397,7 @@ public class ChatTools {
 			throw ApiException.of(ErrorCode.ORDER_INVALID, "한 번의 답변에서 만들 수 있는 주문 수를 초과했습니다.");
 		}
 		MemberAccount account = s.account();
-		Plan plan = planner.plan(account, symbol, market, side, quantity, bd(amount), bd(price));
+		Plan plan = planner.planWithType(account, symbol, market, side, quantity, bd(amount), bd(price), orderType);
 		planner.enforceLimits(account, plan);
 		planner.requireMarketOpen(plan.market());
 

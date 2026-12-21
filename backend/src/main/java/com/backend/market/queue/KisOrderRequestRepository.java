@@ -39,4 +39,11 @@ public interface KisOrderRequestRepository extends JpaRepository<KisOrderRequest
 	void deleteAllByMemberId(Long memberId);
 
 	void deleteAllByAccountId(Long accountId);
+
+	boolean existsByAccountIdAndSourceTypeAndStatusIn(Long accountId, OrderSource.Type sourceType,
+		Collection<KisOrderRequest.Status> statuses);
+
+	boolean existsByAccountIdAndOrderNoAndStatus(Long accountId, String orderNo, KisOrderRequest.Status status);
+
+	boolean existsByAccountIdAndSourceTypeAndManualReviewRequiredTrue(Long accountId, OrderSource.Type sourceType);
 }

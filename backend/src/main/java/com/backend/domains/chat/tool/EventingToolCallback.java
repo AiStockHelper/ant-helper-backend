@@ -29,6 +29,7 @@ public class EventingToolCallback implements ToolCallback {
 		Map.entry("recommend_stocks", "모델 추천 종목 분석"),
 		Map.entry("show_llm_picks", "AI 의견 정리"),
 		Map.entry("market_scan", "시장 훑어보기"),
+		Map.entry("prepare_sell_all", "보유 주식 매도 확인 카드 준비"),
 		Map.entry("get_agent_task", "자동 실행 확인"),
 		Map.entry("update_agent_task", "자동 실행 정리본 수정"),
 		Map.entry("get_account_summary", "계좌 잔고 조회"),

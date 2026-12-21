@@ -24,4 +24,6 @@ public interface AgentTradeRepository extends JpaRepository<AgentTrade, Long> {
 	List<AgentTrade> withOrderNo(@Param("ledgerId") Long ledgerId);
 
 	void deleteAllByMemberId(Long memberId);
+
+	boolean existsByTaskIdAndOrderNo(Long taskId, String orderNo);
 }

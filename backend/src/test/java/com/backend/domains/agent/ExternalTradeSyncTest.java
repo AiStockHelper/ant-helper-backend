@@ -63,7 +63,7 @@ class ExternalTradeSyncTest {
 			return null;
 		}).when(tx).executeWithoutResult(any());
 		service = new AgentTradingService(mock(AgentTaskRepository.class), positions, trades, mock(TradePlanner.class), tradingService,
-			new Json(new ObjectMapper().findAndRegisterModules()), tx);
+			new Json(new ObjectMapper().findAndRegisterModules()), tx, mock(com.backend.market.queue.KisOrderRequestRepository.class));
 		task = new AgentTask(1L, 2L, 3L, "multi-factor-trader", "t", null, "{}", "{}", null, true, Instant.now(), null, LEDGER, 0,
 			AgentTask.CreatedBy.USER);
 		account = mock(MemberAccount.class);

@@ -39,7 +39,7 @@ public class OrderRequestController {
 		Long id, Long accountId, String accountName, String source, Market market, Currency currency, String symbol,
 		String name, String side, long quantity, BigDecimal limitPrice, String status, int attempts, int maxRetries,
 		OffsetDateTime nextAttemptAt, String failureKind, String lastError, String orderNo, OffsetDateTime createdAt,
-		OffsetDateTime completedAt
+		OffsetDateTime completedAt, int retryCount, int maxAttempts, String responseHistory, boolean manualReviewRequired
 	) {
 	}
 
@@ -120,6 +120,7 @@ public class OrderRequestController {
 			r.getSourceType().name(), r.getMarket(), r.getMarket().currency(), r.getSymbol(), r.getName(), r.getSide(),
 			r.getQuantity(), r.getLimitPrice(), r.getStatus().name(), r.getAttempts(), KisLimits.ORDER_MAX_RETRIES,
 			TimeUtil.kst(r.getNextAttemptAt()), r.getFailureKind() == null ? null : r.getFailureKind().name(), r.getLastError(),
-			r.getOrderNo(), TimeUtil.kst(r.getCreatedAt()), TimeUtil.kst(r.getCompletedAt()));
+			r.getOrderNo(), TimeUtil.kst(r.getCreatedAt()), TimeUtil.kst(r.getCompletedAt()), r.retryCount(),
+			KisLimits.ORDER_MAX_ATTEMPTS, r.getResponseHistory(), Boolean.TRUE.equals(r.getManualReviewRequired()));
 	}
 }

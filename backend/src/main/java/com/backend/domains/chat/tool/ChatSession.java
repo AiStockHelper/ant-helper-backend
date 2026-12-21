@@ -36,6 +36,11 @@ public final class ChatSession {
 	private final AtomicInteger toolCalls = new AtomicInteger();
 	private final AtomicInteger ordersAccepted = new AtomicInteger();
 
+	/** 전량 매도는 한 응답에 한 번만 준비한다. 다른 주문과 섞거나 재호출해 중복 카드를 만들지 않는다. */
+	public boolean allowBulkSellPreparation() {
+		return agentTaskId == null && orderCalls.compareAndSet(0, orderCallLimit);
+	}
+
 	private volatile java.util.List<Recommendation> candidates = java.util.List.of();
 	private volatile java.util.Set<String> modelPickSymbols = java.util.Set.of();
 

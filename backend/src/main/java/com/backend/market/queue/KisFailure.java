@@ -49,10 +49,13 @@ public enum KisFailure {
 			if (i.getStatusCode() >= 400) {
 				return REJECTED;
 			}
+			if (i.getStatusCode() > 0) {
+				return REJECTED; // 응답은 받았지만 비었거나 해석하지 못한 경우도 재전송하지 않는다.
+			}
 			return NETWORK;
 		}
 		if (t instanceof KisClientException) {
-			if (msg.startsWith("Unknown error occurred") || msg.contains("요청이 너무 오래 걸려") || msg.contains("요청이 중단")) {
+			if (msg.contains("요청이 너무 오래 걸려") || msg.contains("요청이 중단")) {
 				return NETWORK;
 			}
 			if (msg.contains("대기 시간이 초과되어 버렸습니다")) {

@@ -64,6 +64,9 @@ public class KisOrderRequest {
 	@Column(name = "source_ref")
 	private Long sourceRef;
 
+	@Column(name = "source_reason", length = 500)
+	private String sourceReason;
+
 	@Column(name = "conversation_id")
 	private Long conversationId;
 
@@ -100,6 +103,19 @@ public class KisOrderRequest {
 	@Column(name = "attempts", nullable = false)
 	private int attempts;
 
+	@Column(name = "retry_count")
+	private Integer retryCount;
+
+	/** 비밀 값을 포함하는 HTTP 원문 대신 시도별 정규화된 결과를 보관한다. */
+	@Column(name = "response_history", columnDefinition = "LONGTEXT")
+	private String responseHistory;
+
+	@Column(name = "verification_failures")
+	private Integer verificationFailures;
+
+	@Column(name = "manual_review_required")
+	private Boolean manualReviewRequired;
+
 	@Column(name = "next_attempt_at")
 	private LocalDateTime nextAttemptAt;
 
@@ -128,6 +144,7 @@ public class KisOrderRequest {
 		r.accountId = account.getId();
 		r.sourceType = source.type();
 		r.sourceRef = source.ref();
+		r.sourceReason = truncate(source.reason());
 		r.conversationId = source.conversationId();
 		r.market = plan.market();
 		r.symbol = plan.symbol();
@@ -150,12 +167,17 @@ public class KisOrderRequest {
 	}
 
 	public void beginAttempt() {
+		if (isFinished() || attempts >= KisLimits.ORDER_MAX_ATTEMPTS) {
+			throw new IllegalStateException("종료됐거나 최대 전송 횟수에 도달한 주문입니다.");
+		}
 		this.status = Status.SENDING;
 		this.attempts++;
+		this.retryCount = Math.max(0, attempts - 1);
 		this.updatedAt = LocalDateTime.now(SEOUL);
 	}
 
 	public void markSuccess(String orderNo) {
+		recordResponse("ACCEPTED", "orderNo=" + orderNo);
 		this.status = Status.SUCCESS;
 		this.orderNo = orderNo;
 		this.nextAttemptAt = null;
@@ -166,6 +188,7 @@ public class KisOrderRequest {
 	}
 
 	public void markRetry(LocalDateTime next, KisFailure kind, String error) {
+		recordResponse("RETRY_WAIT/" + kind, error);
 		this.status = Status.RETRY_WAIT;
 		this.nextAttemptAt = next;
 		this.failureKind = kind;
@@ -174,6 +197,7 @@ public class KisOrderRequest {
 	}
 
 	public void markFailed(KisFailure kind, String error) {
+		recordResponse("INVALID/" + kind, error);
 		this.status = Status.FAILED;
 		this.nextAttemptAt = null;
 		this.failureKind = kind;
@@ -184,6 +208,30 @@ public class KisOrderRequest {
 
 	private static String truncate(String s) {
 		return s == null ? null : (s.length() > 500 ? s.substring(0, 500) : s);
+	}
+
+	public void recordResponse(String result, String message) {
+		String entry = LocalDateTime.now(SEOUL) + " attempt=" + attempts + " " + result + " "
+			+ truncate(message == null ? "" : message.replace('\n', ' ').replace('\r', ' ')) + "\n";
+		this.responseHistory = (responseHistory == null ? "" : responseHistory) + entry;
+	}
+
+	public int retryCount() {
+		return retryCount == null ? Math.max(0, attempts - 1) : retryCount;
+	}
+
+	public void markReviewRequired(String receivedOrderNo, String reason) {
+		this.manualReviewRequired = true;
+		this.orderNo = receivedOrderNo;
+		markFailed(KisFailure.NETWORK, reason);
+	}
+
+	public int noteVerificationFailure() {
+		verificationFailures = (verificationFailures == null ? 0 : verificationFailures) + 1;
+		if (verificationFailures >= KisLimits.ORDER_MAX_ATTEMPTS) {
+			manualReviewRequired = true;
+		}
+		return verificationFailures;
 	}
 
 	public boolean isFinished() {

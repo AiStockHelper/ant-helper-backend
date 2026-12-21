@@ -42,8 +42,9 @@ public class OrderRetryScheduler {
 	private final OrderQueueService queue;
 	private final EmailUtil mail;
 	private final TransactionTemplate tx;
+	private final com.backend.domains.agent.AgentRetryAccounting agentAccounting;
 
-	@Scheduled(fixedDelay = 5_000, initialDelay = 20_000)
+	@Scheduled(fixedDelay = 10_000, initialDelay = 20_000)
 	public void tick() {
 		try {
 			recoverStuck();
@@ -83,6 +84,11 @@ public class OrderRetryScheduler {
 			return;
 		}
 		try {
+			if (row.getFailureKind() != KisFailure.NETWORK) {
+				queue.markCancelledOrMissing(id, account, row, "오류 응답을 받은 요청이므로 재전송하지 않습니다: " + row.getLastError());
+				notifyFailure(row, account, row.getLastError());
+				return;
+			}
 			if (row.getFailureKind() != null && row.getFailureKind().isAmbiguous()) {
 				Optional<String> existing = queue.findAlreadyPlaced(account, row);
 				if (existing.isPresent()) {
@@ -92,20 +98,32 @@ public class OrderRetryScheduler {
 					return;
 				}
 			}
+			try {
+				agentAccounting.validateRetry(row);
+			} catch (ApiException e) {
+				queue.markCancelledOrMissing(id, account, row, e.getMessage());
+				notifyFailure(row, account, e.getMessage());
+				return;
+			}
 			Attempt a = queue.attempt(id, account);
 			if (a.state() == State.SUCCESS) {
 				notify(row, account, "다시 시도해서 주문이 접수되었습니다 (주문번호 " + a.outcome().orderNo() + ").");
 			} else if (a.state() == State.FAILED) {
 				notifyFailure(row, account, a.outcome().message());
 			}
-		} catch (ApiException e) {
-			notifyFailure(row, account, e.getMessage());
 		} catch (RuntimeException e) {
 			// 확인 조회 등이 실패한 경우: 이번 시도는 소모하지 않고 잠시 뒤 다시 처리한다.
 			log.warn("주문 재처리를 미룹니다 request={}: {}", id, e.toString());
-			tx.executeWithoutResult(s -> requests.findById(id).ifPresent(r -> r.markRetry(
-				LocalDateTime.now(SEOUL).plusSeconds(KisLimits.backoffSeconds(Math.max(1, r.getAttempts()))),
-				r.getFailureKind() == null ? KisFailure.NETWORK : r.getFailureKind(), "재처리 준비 중 오류: " + e.getMessage())));
+			tx.executeWithoutResult(s -> requests.findById(id).ifPresent(r -> {
+				if (r.isFinished()) return;
+				if (r.noteVerificationFailure() >= KisLimits.ORDER_MAX_ATTEMPTS) {
+					r.markFailed(KisFailure.NETWORK, "주문 내역 확인을 10회 실패해 자동 전송을 중단했습니다. 접수 여부 불명확: 증권사에서 확인해 주세요.");
+				} else {
+				r.markRetry(LocalDateTime.now(SEOUL).plusSeconds(10), KisFailure.NETWORK, "접수 여부 확인 실패: 재전송 보류");
+				}
+			}));
+			requests.findById(id).filter(r -> r.getStatus() == KisOrderRequest.Status.FAILED)
+				.ifPresent(r -> notifyFailure(r, account, r.getLastError()));
 		}
 	}
 
@@ -117,8 +135,8 @@ public class OrderRetryScheduler {
 	}
 
 	private void notifyFailure(KisOrderRequest row, MemberAccount account, String reason) {
-		String body = "[주문 큐] " + describe(row) + "\n\n최대 " + KisLimits.ORDER_MAX_RETRIES
-			+ "번까지 다시 시도했지만 주문을 접수하지 못했습니다. (" + reason + ")\n'주문 큐 > 실패한 주문'에서 확인하고 지울 수 있습니다.";
+		String body = "[주문 큐] " + describe(row) + "\n\n주문 요청을 종료하고 추가 전송을 중단했습니다. 총 " + row.getAttempts()
+			+ "회 전송(최대 10회). (" + reason + ")\n'주문 큐 > 실패한 주문'에서 확인할 수 있습니다. 접수 여부 불명확인 경우 증권사 내역을 확인하세요.";
 		postToConversation(row, body);
 		try {
 			members.findById(row.getMemberId()).ifPresent(m -> mail.sendEmail(m.getEmail(), "[Ant Helper] 주문을 접수하지 못했습니다",

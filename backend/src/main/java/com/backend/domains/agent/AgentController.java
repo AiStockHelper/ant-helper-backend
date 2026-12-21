@@ -39,7 +39,6 @@ public class AgentController {
 	private final SkillRegistry registry;
 	private final AgentTradingService trading;
 	private final com.backend.domains.account.AccountService accountService;
-	private final com.backend.domains.auth.otp.StepUpService stepUp;
 	private final com.backend.common.security.audit.SecurityAudit audit;
 
 	// ─────────────────────────── 스킬 ───────────────────────────
@@ -88,9 +87,6 @@ public class AgentController {
 		AgentTask t = taskService.requireEditable(memberId, id, request);
 		var account = accountService.requireOwned(memberId, t.getAccountId());
 		boolean realAutonomous = t.isAutonomous() && !account.isPaper();
-		if (realAutonomous) {
-			stepUp.require(memberId);
-		}
 		AgentTaskDto dto = taskService.applyEdit(memberId, id, request, realAutonomous);
 		audit.record(com.backend.common.security.audit.SecurityAudit.AGENT_EDITED, memberId, null, http.getRemoteAddr(),
 			"task=" + id + (request.changesSettings() ? " settings" : ""));
@@ -133,9 +129,6 @@ public class AgentController {
 	public ResponseEntity<DataResponse<Map<String, Object>>> liquidate(@AuthenticationPrincipal Long memberId, @PathVariable Long id) {
 		AgentTask t = taskService.require(memberId, id);
 		var account = accountService.requireOwned(memberId, t.getAccountId());
-		if (!account.isPaper()) {
-			stepUp.require(memberId);
-		}
 		List<String> lines = new java.util.ArrayList<>();
 		var outcomes = trading.liquidate(t, account, lines);
 		return ResponseEntity.ok(DataResponse.from(Map.of("orders", outcomes.size(), "lines", lines)));

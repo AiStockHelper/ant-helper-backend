@@ -71,7 +71,6 @@ public class AgentTaskService {
 	private final AgentTradingService trading;
 	private final AppProperties props;
 	private final Json json;
-	private final com.backend.domains.auth.otp.StepUpService stepUp;
 
 	// ─────────────────────────── 생성 ───────────────────────────
 
@@ -136,7 +135,6 @@ public class AgentTaskService {
 				if (!Boolean.TRUE.equals(req.confirmRealTrading())) {
 					throw ApiException.from(ErrorCode.AGENT_CONFIRM_REQUIRED);
 				}
-				stepUp.require(memberId);
 			}
 			Map<String, Object> cfg = skill.normalize(req.config());
 			Long conversationId = newConversation(account, "🤖 " + skill.name());
@@ -149,7 +147,6 @@ public class AgentTaskService {
 			if (!Boolean.TRUE.equals(req.confirmRealTrading())) {
 				throw ApiException.from(ErrorCode.AGENT_CONFIRM_REQUIRED);
 			}
-			stepUp.require(memberId);
 		}
 		Limits limits = req.budget() == null ? null : new Limits(req.budget(), currencyOf(req.schedule()), req.maxPositionPct(),
 			null, req.maxLossPct()).normalized();
@@ -238,9 +235,6 @@ public class AgentTaskService {
 		}
 		MemberAccount account = accounts.findById(t.getAccountId())
 			.orElseThrow(() -> ApiException.from(ErrorCode.MEMBER_ACCOUNT_NOT_FOUND));
-		if (t.isAutonomous() && !account.isPaper()) {
-			stepUp.require(memberId);
-		}
 		Schedule schedule = scheduleOf(t);
 		Instant next = schedule.next(Instant.now(), calendar).orElseThrow(() ->
 			ApiException.of(ErrorCode.AGENT_STATE_CONFLICT, "이미 지난 일회성 작업이라 다시 시작할 수 없습니다."));

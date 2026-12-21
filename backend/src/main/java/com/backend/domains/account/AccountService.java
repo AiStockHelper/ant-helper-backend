@@ -42,7 +42,6 @@ public class AccountService {
 	private final TradingService tradingService;
 	private final ApplicationEventPublisher events;
 	private final com.backend.common.crypto.CryptoService crypto;
-	private final com.backend.domains.auth.otp.StepUpService stepUp;
 	private final SecurityAudit audit;
 	private final AccountBaselineService baselines;
 
@@ -97,9 +96,6 @@ public class AccountService {
 		if (repository.existsByMemberIdAndAccountNumberAndAccountType(memberId, req.accountNumber(), req.accountType())) {
 			log.warn("계좌 등록 거절(중복) member={} type={}", memberId, req.accountType());
 			throw ApiException.from(ErrorCode.DUPLICATE_MEMBER_ACCOUNT);
-		}
-		if (req.accountType() == com.backend.order.kis.enums.AccountType.REAL_TRADE) {
-			stepUp.require(memberId);
 		}
 		validateWithKis(req);
 

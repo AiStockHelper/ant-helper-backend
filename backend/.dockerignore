@@ -1,0 +1,8 @@
+.gradle
+build
+.idea
+*.iml
+# 실제 키가 들어 있는 로컬 설정은 이미지(jar)에 넣지 않는다
+src/main/resources/application-local.yml
+src/main/resources/application-dev.yml
+src/main/resources/application-test.yml

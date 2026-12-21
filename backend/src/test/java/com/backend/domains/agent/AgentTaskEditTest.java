@@ -24,7 +24,6 @@ import com.backend.domains.agent.AgentDtos.UpdateTaskRequest;
 import com.backend.domains.agent.AgentTradingService.LedgerView;
 import com.backend.domains.agent.skill.MultiFactorSkill;
 import com.backend.domains.agent.skill.SkillRegistry;
-import com.backend.domains.auth.otp.StepUpService;
 import com.backend.domains.chat.repository.ChatConversationRepository;
 import com.backend.domains.factor.FactorSnapshotRepository;
 import com.backend.domains.member.repository.MemberAccountRepository;
@@ -54,7 +53,7 @@ class AgentTaskEditTest {
 		skill = new MultiFactorSkill(mock(FactorDataService.class), mock(FactorSnapshotRepository.class));
 		service = new AgentTaskService(tasks, mock(AgentRunRepository.class), mock(MemberAccountRepository.class),
 			mock(AccountService.class), mock(ChatConversationRepository.class), new SkillRegistry(List.of(skill)), calendar,
-			trading, new AppProperties(), json, mock(StepUpService.class));
+			trading, new AppProperties(), json);
 	}
 
 	private static Limits limits(String budget) {

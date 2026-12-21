@@ -62,7 +62,6 @@ public class ActionService {
 	private final TradingService tradingService;
 	private final MarketDataService marketData;
 	private final AgentTaskService agentTaskService;
-	private final com.backend.domains.auth.otp.StepUpService stepUp;
 	private final com.backend.common.security.audit.SecurityAudit audit;
 	private final TransactionTemplate tx;
 	private final com.backend.common.logging.ErrorEventRecorder recorder;
@@ -179,12 +178,6 @@ public class ActionService {
 			tx.executeWithoutResult(s -> actions.findById(id).ifPresent(x -> x.markStatus(ChatAction.Status.EXPIRED,
 				json.write(new ActionResult(false, "확인 유효시간이 지나 만료되었습니다.", null)))));
 			return mapper.action(require(memberId, id));
-		}
-		if (a.getStatus() == ChatAction.Status.PENDING && a.getAccountId() != null
-			&& (a.getKind() == ChatAction.Kind.ORDER || a.getKind() == ChatAction.Kind.AGENT_TASK || a.getKind() == ChatAction.Kind.AGENT_TASK_UPDATE)
-			&& !accountService.requireOwned(memberId, a.getAccountId()).isPaper()) {
-			// 실계좌 주문·자동매매 승인은 이메일 인증번호를 한 번 더 확인한 뒤에만 진행한다(승인 카드는 그대로 남는다).
-			stepUp.require(memberId);
 		}
 		Boolean claimed = tx.execute(s -> actions.claim(id) == 1);
 		if (!Boolean.TRUE.equals(claimed)) {

@@ -86,12 +86,18 @@ rules = {
 }
 counts = collections.Counter()
 codes = collections.Counter()
+frames = collections.Counter()
+total = 0
 for line in sys.stdin:
+ total += 1
  for key, marker in rules.items():
   if marker in line: counts[key] += 1
  for code in re.findall(r"\b(?:EGW[0-9]{5}|APBK[0-9]{4}|[A-Z]-[0-9]{3})\b", line): codes[code] += 1
+ for frame in re.findall(r"(?:com\.backend\.[A-Za-z0-9_.$]+|[A-Za-z0-9_.]+Exception)(?:\([A-Za-z0-9_.:]+\))?", line): frames[frame] += 1
+print("journal_lines", total)
 for k in rules: print(k, counts[k])
 for k, n in codes.most_common(20): print("error_code", k, n)
+for k, n in frames.most_common(25): print("class_or_exception", k, n)
 '
   section "prediction"
   printf 'service: %s  health: %s\n' "$(systemctl is-active ant-prediction)" "$(curl -s -m 5 http://127.0.0.1:8000/health || echo down)"

@@ -124,7 +124,9 @@ class KisLaneTest {
 		assertThat(KisLimits.PAPER_PER_SECOND).isLessThanOrEqualTo(KisLimits.PAPER_OFFICIAL_PER_SECOND);
 		assertThat(KisLimits.spacingMillis(true)).isGreaterThanOrEqualTo(1000);
 		assertThat(1000.0 / KisLimits.spacingMillis(false)).isLessThanOrEqualTo(KisLimits.REAL_OFFICIAL_PER_SECOND);
-		assertThat(KisLimits.backoffSeconds(1)).isEqualTo(5);
-		assertThat(KisLimits.backoffSeconds(99)).isEqualTo(300);
+		assertThat(KisLimits.backoffSeconds(1)).isEqualTo(10);
+		assertThat(KisLimits.backoffSeconds(99)).isEqualTo(10);
+		assertThat(KisLimits.ORDER_RATE_LIMIT_RETRIES).isZero();
+		assertThat(KisLimits.ORDER_MAX_ATTEMPTS).isEqualTo(10);
 	}
 }

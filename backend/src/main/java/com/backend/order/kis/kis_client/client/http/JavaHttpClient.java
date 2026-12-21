@@ -145,7 +145,13 @@ public class JavaHttpClient extends com.backend.order.kis.kis_client.client.http
             .body(responseString)
             .build();
 
-        ApiResult apiResult = makeApiResult(context.getCredentials(), context.getApiData(), clinetResponse);
+        ApiResult apiResult;
+        try {
+            apiResult = makeApiResult(context.getCredentials(), context.getApiData(), clinetResponse);
+        } catch (RuntimeException e) {
+            // 응답 수신 뒤 파싱 실패는 무응답과 구분한다(주문 원장에서 재전송하면 안 된다).
+            throw new InvalidApiRequestException("증권사 응답 해석 오류: " + e.getClass().getSimpleName(), statusCode);
+        }
         context.setResponse(clinetResponse);
         context.setApiResult(apiResult);
     }

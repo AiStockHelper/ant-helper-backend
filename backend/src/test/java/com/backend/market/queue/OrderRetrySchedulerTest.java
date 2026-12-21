@@ -69,15 +69,18 @@ class OrderRetrySchedulerTest {
 		when(repo.findByStatusAndUpdatedAtBefore(any(), any())).thenReturn(List.of());
 
 		trading = mock(TradingService.class);
+		PageResponse<OrderHistoryItem> emptyHistory = history(List.of());
+		when(trading.orderHistory(any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any(), org.mockito.ArgumentMatchers.anyInt(),
+			org.mockito.ArgumentMatchers.anyInt())).thenReturn(emptyHistory);
 		TransactionTemplate tx = new TransactionTemplate(mock(PlatformTransactionManager.class));
-		queue = new OrderQueueService(repo, trading, mock(DailyOrderCap.class), new AppProperties(), tx);
+		queue = new OrderQueueService(repo, trading, mock(DailyOrderCap.class), new AppProperties(), tx, mock(org.springframework.context.ApplicationEventPublisher.class));
 		account = MemberAccount.builder().memberId(1L).accountType(AccountType.REAL_TRADE).appKey("a").appKeySalt("v2")
 			.secretKey("s").secretKeySalt("v2").accountNumber("12345678").accountProductCode("01").build();
 		ReflectionTestUtils.setField(account, "id", 5L);
 		accounts = mock(MemberAccountRepository.class);
 		when(accounts.findById(5L)).thenReturn(Optional.of(account));
 		scheduler = new OrderRetryScheduler(repo, accounts, mock(MemberRepository.class), mock(ChatConversationRepository.class),
-			mock(ChatMessageRepository.class), queue, mock(EmailUtil.class), tx);
+			mock(ChatMessageRepository.class), queue, mock(EmailUtil.class), tx, mock(com.backend.domains.agent.AgentRetryAccounting.class));
 	}
 
 	private KisOrderRequest waiting(KisFailure kind) {
@@ -102,7 +105,7 @@ class OrderRetrySchedulerTest {
 
 	@Test
 	void dueRetryIsSentAndMarkedSuccess() {
-		KisOrderRequest r = waiting(KisFailure.RATE_LIMIT);
+		KisOrderRequest r = waiting(KisFailure.NETWORK);
 		when(trading.sendOrder(any(), any())).thenReturn(ok("555"));
 		scheduler.tick();
 		assertThat(r.getStatus()).isEqualTo(KisOrderRequest.Status.SUCCESS);
@@ -126,7 +129,7 @@ class OrderRetrySchedulerTest {
 
 	@Test
 	void ambiguousFailureIsResentWhenNoSuchOrderExists() {
-		KisOrderRequest r = waiting(KisFailure.SERVER);
+		KisOrderRequest r = waiting(KisFailure.NETWORK);
 		PageResponse<OrderHistoryItem> page = history(List.of());
 		when(trading.orderHistory(any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any(), org.mockito.ArgumentMatchers.anyInt(),
 			org.mockito.ArgumentMatchers.anyInt())).thenReturn(page);
@@ -155,5 +158,25 @@ class OrderRetrySchedulerTest {
 		assertThat(r.getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
 		verify(trading, never()).sendOrder(any(), any());
 		verify(repo, never()).deleteById(anyLong());
+	}
+
+	@Test
+	void errorResponsesLeftByOldPolicyAreNotResent() {
+		KisOrderRequest r = waiting(KisFailure.SERVER);
+		scheduler.tick();
+		assertThat(r.getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
+		verify(trading, never()).sendOrder(any(), any());
+	}
+
+	@Test
+	void tenFailedHistoryChecksStopWithoutResendingUnknownOrders() {
+		KisOrderRequest r = waiting(KisFailure.NETWORK);
+		when(trading.orderHistory(any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any(), org.mockito.ArgumentMatchers.anyInt(),
+			org.mockito.ArgumentMatchers.anyInt())).thenThrow(new InvalidApiRequestException("timeout", new java.io.IOException("x")));
+		for (int i = 0; i < 12; i++) scheduler.tick();
+		assertThat(r.getStatus()).isEqualTo(KisOrderRequest.Status.FAILED);
+		assertThat(r.getManualReviewRequired()).isTrue();
+		assertThat(r.getAttempts()).isEqualTo(1);
+		verify(trading, never()).sendOrder(any(), any());
 	}
 }

@@ -37,7 +37,7 @@ class AgentTradingServiceTradeProfitTest {
 	void eachSellOfTheLedgerGetsItsRealizedProfitFromTheEarlierBuys() {
 		AgentTradeRepository trades = mock(AgentTradeRepository.class);
 		AgentTradingService service = new AgentTradingService(mock(AgentTaskRepository.class), mock(AgentPositionRepository.class), trades,
-			mock(TradePlanner.class), mock(TradingService.class), mock(Json.class), mock(TransactionTemplate.class));
+			mock(TradePlanner.class), mock(TradingService.class), mock(Json.class), mock(TransactionTemplate.class), mock(com.backend.market.queue.KisOrderRequestRepository.class));
 		List<AgentTrade> ledger = List.of(
 			trade(1, "BUY", "005930", 10, 70000, 0),
 			trade(2, "BUY", "000660", 5, 200000, 1),

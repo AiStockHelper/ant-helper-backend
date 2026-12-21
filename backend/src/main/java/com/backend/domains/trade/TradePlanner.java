@@ -116,6 +116,28 @@ public class TradePlanner {
 		return new Plan(stock.market(), stock.productNumber(), stock.name(), normalizedSide, qty, limit, ref, typeLabel);
 	}
 
+	/** 명시한 주문 방식은 가격 유무보다 우선하며, 생략하면 가격이 없는 요청은 시장가다. */
+	public Plan planWithType(MemberAccount account, String stockRef, String marketHint, String side, Long quantity,
+		BigDecimal amount, BigDecimal price, String orderType) {
+		if (orderType == null || orderType.isBlank()) {
+			return plan(account, stockRef, marketHint, side, quantity, amount, price);
+		}
+		String type = orderType.trim().toUpperCase(Locale.ROOT);
+		if (type.equals("LIMIT") || type.equals("지정가")) {
+			if (price == null || price.signum() <= 0) {
+				throw ApiException.of(ErrorCode.ORDER_INVALID, "지정가 주문에는 양수인 지정 가격이 필요합니다.");
+			}
+			return plan(account, stockRef, marketHint, side, quantity, amount, price);
+		}
+		if (type.equals("MARKET") || type.equals("시장가")) {
+			if (price != null && price.signum() > 0) {
+				throw ApiException.of(ErrorCode.ORDER_INVALID, "시장가와 지정 가격을 동시에 지정할 수 없습니다.");
+			}
+			return plan(account, stockRef, marketHint, side, quantity, amount, null);
+		}
+		throw ApiException.of(ErrorCode.ORDER_INVALID, "주문 방식은 MARKET(시장가) 또는 LIMIT(지정가)여야 합니다.");
+	}
+
 	/** 실전 계좌의 1회 주문 한도 검사. 모의 계좌는 제한하지 않는다. */
 	public void enforceLimits(MemberAccount account, Plan plan) {
 		if (account.isPaper()) {

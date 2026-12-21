@@ -41,15 +41,16 @@ public final class KisLimits {
 	public static final long ORDER_MAX_WAIT_MILLIS = 120_000L;
 	/** 초당 한도 초과(EGW00201)를 받았을 때 같은 호출 안에서 다시 보내는 횟수 */
 	public static final int LOOKUP_RATE_LIMIT_RETRIES = 1;
-	public static final int ORDER_RATE_LIMIT_RETRIES = 3;
+	public static final int ORDER_RATE_LIMIT_RETRIES = 0;
 	public static final long RATE_LIMIT_RETRY_DELAY_MILLIS = 1_200L;
 
 	// ─────────────────────────── 주문 재시도 ───────────────────────────
 
-	/** 첫 시도가 실패한 뒤 스케줄러가 다시 시도하는 최대 횟수 */
-	public static final int ORDER_MAX_RETRIES = 10;
+	/** 최초 전송을 포함한 최대 횟수와, 최초를 제외한 재전송 횟수 */
+	public static final int ORDER_MAX_ATTEMPTS = 10;
+	public static final int ORDER_MAX_RETRIES = ORDER_MAX_ATTEMPTS - 1;
 	/** n 번째 재시도 전에 기다리는 시간(초). 마지막 값은 이후 계속 사용. */
-	public static final int[] ORDER_RETRY_BACKOFF_SECONDS = {5, 10, 20, 30, 60, 120, 180, 300, 300, 300};
+	public static final int[] ORDER_RETRY_BACKOFF_SECONDS = {10};
 	/** 전송 중(SENDING)으로 이 시간 넘게 멈춰 있으면 서버가 중간에 종료된 것으로 보고 다시 처리 대상으로 돌린다. */
 	public static final long STUCK_SENDING_SECONDS = 180L;
 

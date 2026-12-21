@@ -6,7 +6,7 @@ public record OrderSource(Type type, Long ref, Long conversationId, String reaso
 	public enum Type {
 		/** 사용자가 채팅의 확인 카드를 승인한 주문 */
 		CHAT_ACTION,
-		/** 자동 실행(에이전트)이 낸 주문. 판단 시점이 지나면 의미가 달라지므로 스케줄러가 대신 다시 보내지 않는다. */
+		/** 자동 실행 주문. 무응답 재전송 때 작업 상태와 장부 한도를 다시 확인한다. */
 		AGENT,
 		MANUAL
 	}

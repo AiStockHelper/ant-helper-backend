@@ -28,12 +28,10 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <ul>
  *   <li>성공하면 SUCCESS 로 기록한다.</li>
- *   <li>일시적인 오류(호출 한도·토큰·네트워크·KIS 서버 오류)는 RETRY_WAIT 로 두고 스케줄러가 최대
- *       {@link KisLimits#ORDER_MAX_RETRIES} 번 다시 보낸다. 응답을 못 받아 처리 여부가 불확실한 경우에는 다시 보내기 전에
- *       주문 내역을 조회해 중복 주문을 막는다.</li>
- *   <li>KIS 가 내용을 보고 거절한 주문(잔고 부족, 장 시간 아님 등)은 다시 보내도 같은 결과이므로 바로 FAILED 로 둔다.
- *       (app.trading.retry-rejected-orders=true 로 바꾸면 이런 주문도 재시도한다.)</li>
- *   <li>자동 실행이 낸 주문은 스케줄러가 대신 다시 보내지 않는다. 이미 지난 판단으로 주문이 나가거나 같은 종목이 두 번 사지는 일을 막기 위해서다.</li>
+ *   <li>무응답만 RETRY_WAIT 로 두며, 10초 간격으로 최초 포함 최대 10회 전송한다.
+ *       재전송 전에는 주문 내역을 확인해 이미 접수된 주문을 다시 보내지 않는다.</li>
+ *   <li>오류 응답은 종류와 관계없이 기록하고 즉시 종료한다.</li>
+ *   <li>자동 실행 재시도는 작업 상태·한도를 재검사하며, 접수 성공과 장부 기록을 함께 반영한다.</li>
  * </ul>
  */
 @Slf4j
@@ -55,6 +53,7 @@ public class OrderQueueService {
 	private final DailyOrderCap cap;
 	private final AppProperties props;
 	private final TransactionTemplate tx;
+	private final org.springframework.context.ApplicationEventPublisher events;
 
 	/** 한도 확인 → 원장 적재 → 전송. 호출한 쪽은 결과(성공/대기/실패)를 바로 받는다. */
 	public OrderOutcome place(MemberAccount account, Plan plan, OrderSource source) {
@@ -71,15 +70,36 @@ public class OrderQueueService {
 
 	/** 원장의 한 건을 KIS 로 보낸다(첫 시도와 재시도 모두). */
 	public Attempt attempt(Long requestId, MemberAccount account) {
+		KisOrderRequest existing = requests.findById(requestId).orElseThrow();
+		if (existing.getStatus() == KisOrderRequest.Status.SUCCESS) {
+			return new Attempt(State.SUCCESS, new OrderOutcome(true, "이미 증권사에 접수된 주문입니다.", existing.getOrderNo(),
+				existing.getSide(), existing.getSymbol(), existing.getName(), existing.getMarket(), existing.getMarket().currency(),
+				existing.getQuantity(), existing.getLimitPrice()));
+		}
+		if (existing.isFinished() || existing.getAttempts() >= KisLimits.ORDER_MAX_ATTEMPTS) {
+			if (!existing.isFinished()) {
+				finalFail(requestId, account, existing, existing.getFailureKind(), "총 10회 시도 한도에 도달해 요청을 무효 처리했습니다.");
+			}
+			return new Attempt(State.FAILED, failedOutcome(existing, "종료된 주문 요청입니다."));
+		}
 		KisOrderRequest row = tx.execute(s -> {
 			KisOrderRequest r = requests.findById(requestId).orElseThrow();
 			r.beginAttempt();
 			return r;
 		});
 		OrderRequest req = new OrderRequest(row.getMarket(), row.getSymbol(), row.getSide(), row.getQuantity(), row.getLimitPrice());
+		OrderOutcome received = null;
 		try {
 			OrderOutcome out = trading.sendOrder(account, req);
-			tx.executeWithoutResult(s -> requests.findById(requestId).ifPresent(r -> r.markSuccess(out.orderNo())));
+			received = out;
+			if (!out.success()) {
+				finalFail(requestId, account, row, KisFailure.REJECTED, out.message());
+				return new Attempt(State.FAILED, out);
+			}
+			if (out.orderNo() == null || out.orderNo().isBlank()) {
+				return receivedButUnrecorded(requestId, row, out, "성공 응답에 주문번호가 없어 재전송을 중단했습니다. 증권사 내역을 확인해 주세요.");
+			}
+			markFoundOrder(requestId, out.orderNo());
 			log.info("주문 접수 request={} account={} {} {} x{} orderNo={} attempts={}", requestId, account.getId(), row.getSide(),
 				row.getSymbol(), row.getQuantity(), out.orderNo(), row.getAttempts());
 			return new Attempt(State.SUCCESS, out);
@@ -89,15 +109,25 @@ public class OrderQueueService {
 			throw e;
 		} catch (KisClientException e) {
 			return afterFailure(requestId, account, row, e);
+		} catch (RuntimeException e) {
+			if (received != null) {
+				return receivedButUnrecorded(requestId, row, received, "증권사 응답 수신 후 장부 반영 오류로 재전송을 중단했습니다. 증권사 주문 내역을 확인해 주세요.");
+			}
+			String reason = "주문 처리 오류로 종료했습니다: " + e.getClass().getSimpleName();
+			finalFail(requestId, account, row, KisFailure.REJECTED, reason);
+			return new Attempt(State.FAILED, failedOutcome(row, reason));
 		}
+	}
+
+	private Attempt receivedButUnrecorded(Long id, KisOrderRequest row, OrderOutcome response, String reason) {
+		tx.executeWithoutResult(s -> requests.findById(id).ifPresent(r -> r.markReviewRequired(response.orderNo(), reason)));
+		return new Attempt(State.FAILED, failedOutcome(row, reason));
 	}
 
 	private Attempt afterFailure(Long requestId, MemberAccount account, KisOrderRequest row, KisClientException e) {
 		KisFailure kind = KisFailure.classify(e);
 		String message = friendly(e);
-		boolean retryable = row.getSourceType() != OrderSource.Type.AGENT
-			&& row.getAttempts() <= KisLimits.ORDER_MAX_RETRIES
-			&& (kind.isTransient() || props.getTrading().isRetryRejectedOrders());
+		boolean retryable = kind == KisFailure.NETWORK;
 		log.warn("주문 실패 request={} account={} attempts={} kind={} retry={}: {}", requestId, account.getId(), row.getAttempts(),
 			kind, retryable, e.getMessage());
 		OrderOutcome failed = failedOutcome(row, message);
@@ -107,8 +137,8 @@ public class OrderQueueService {
 		}
 		LocalDateTime next = LocalDateTime.now(SEOUL).plusSeconds(KisLimits.backoffSeconds(row.getAttempts()));
 		tx.executeWithoutResult(s -> requests.findById(requestId).ifPresent(r -> r.markRetry(next, kind, message)));
-		String pendingMessage = "일시적인 오류로 주문이 아직 접수되지 않았습니다(" + message + "). 자동으로 최대 "
-			+ KisLimits.ORDER_MAX_RETRIES + "번 다시 시도하며, 진행 상황은 '주문 큐'에서 확인할 수 있습니다.";
+		String pendingMessage = "주문 접수 성공 응답이 없습니다(" + message + "). 10초 간격으로 최초 포함 최대 "
+			+ KisLimits.ORDER_MAX_ATTEMPTS + "회 시도하며, 진행 상황은 '주문 큐'에서 확인할 수 있습니다.";
 		return new Attempt(State.RETRY, failed.asPending(pendingMessage));
 	}
 
@@ -127,10 +157,10 @@ public class OrderQueueService {
 	private static String friendly(KisClientException e) {
 		String m = e.getMessage() == null ? "" : e.getMessage();
 		return switch (KisFailure.classify(e)) {
-			case RATE_LIMIT -> "증권사 호출 한도를 잠시 초과했습니다";
-			case TOKEN -> "증권사 접속 인증을 갱신하는 중입니다";
+			case RATE_LIMIT -> "증권사 호출 한도 오류: " + m;
+			case TOKEN -> "증권사 인증 오류: " + m;
 			case NETWORK -> "증권사 서버 응답을 받지 못했습니다";
-			case SERVER -> "증권사 서버에 일시적인 문제가 있습니다";
+			case SERVER -> "증권사 서버 오류 응답: " + m;
 			case REJECTED -> m.isBlank() ? "증권사가 주문을 거절했습니다." : m;
 		};
 	}
@@ -141,20 +171,43 @@ public class OrderQueueService {
 	 */
 	public Optional<String> findAlreadyPlaced(MemberAccount account, KisOrderRequest row) {
 		LocalDate today = LocalDate.now(SEOUL);
-		LocalDateTime since = row.getCreatedAt().minusMinutes(2);
+		if (row.getCreatedAt().toLocalDate().isBefore(today.minusDays(1))) {
+			throw new IllegalStateException("오래된 무응답 주문은 최근 주문 내역만으로 접수 여부를 확인할 수 없습니다.");
+		}
+		LocalDateTime since = row.getCreatedAt().minusSeconds(5);
 		List<OrderHistoryItem> items = trading.orderHistory(account, row.getMarket().overseas(), today.minusDays(1), today, 0, 100)
 			.getContent();
-		return items.stream()
+		boolean undatedMatch = items.stream().anyMatch(i -> i.orderedAt() == null && i.side() != null
+			&& i.side().equalsIgnoreCase(row.getSide()) && row.getSymbol().equalsIgnoreCase(i.productNumber())
+			&& i.orderQuantity() == row.getQuantity());
+		if (undatedMatch) {
+			throw new IllegalStateException("주문 시각이 없는 유사 주문이 있어 재전송을 보류합니다.");
+		}
+		List<String> candidates = items.stream()
 			.filter(i -> i.side() != null && i.side().equalsIgnoreCase(row.getSide()))
 			.filter(i -> row.getSymbol().equalsIgnoreCase(i.productNumber()))
 			.filter(i -> i.orderQuantity() == row.getQuantity())
-			.filter(i -> i.orderedAt() == null || !i.orderedAt().atZoneSameInstant(SEOUL).toLocalDateTime().isBefore(since))
+			.filter(i -> i.orderedAt() != null && !i.orderedAt().atZoneSameInstant(SEOUL).toLocalDateTime().isBefore(since))
 			.map(OrderHistoryItem::orderNo)
-			.findFirst();
+			.filter(no -> no != null && !no.isBlank())
+			.filter(no -> !requests.existsByAccountIdAndOrderNoAndStatus(account.getId(), no, KisOrderRequest.Status.SUCCESS))
+			.distinct().toList();
+		if (candidates.size() > 1 || candidates.isEmpty() && items.size() >= 100) {
+			throw new IllegalStateException("접수 여부를 유일하게 확인할 수 없어 재전송을 보류합니다.");
+		}
+		return candidates.stream().findFirst();
 	}
 
 	public void markFoundOrder(Long requestId, String orderNo) {
-		tx.executeWithoutResult(s -> requests.findById(requestId).ifPresent(r -> r.markSuccess(orderNo)));
+		tx.executeWithoutResult(s -> requests.findById(requestId).ifPresent(r -> {
+			if (r.getStatus() != KisOrderRequest.Status.SUCCESS) {
+				boolean recovered = r.getAttempts() > 1 || r.getFailureKind() != null && r.getFailureKind().isAmbiguous();
+				r.markSuccess(orderNo);
+				if (recovered) {
+					events.publishEvent(new OrderAccepted(r));
+				}
+			}
+		}));
 	}
 
 	public void markCancelledOrMissing(Long requestId, MemberAccount account, KisOrderRequest row, String reason) {

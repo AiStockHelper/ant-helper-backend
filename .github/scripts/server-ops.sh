@@ -72,7 +72,9 @@ check() {
   sudo journalctl -u ant-backend --since "$since" --no-pager 2>/dev/null | grep ' ERROR ' | sed -E 's/^.* ERROR //; s/\x1b\[[0-9;]*m//g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/EMAIL/g; s/[0-9]+/N/g' | cut -c1-140 | sort | uniq -c | sort -rn | head -6 || true
   section "prediction"
   section "trade failure categories (7 days, no raw messages)"
-  sudo journalctl -u ant-backend --since '7 days ago' --no-pager 2>/dev/null | python3 -c '
+  { sudo journalctl -u ant-backend --since '7 days ago' --no-pager 2>/dev/null;
+    sudo find /opt/antlab/ant-backend /opt/antlab/log /var/log/ant-backend -type f -name 'app-*.log' -mtime -7 -exec cat {} + 2>/dev/null || true;
+  } | python3 -c '
 import sys, collections, re
 rules = {
  "order_call_limit": "한 번의 답변에서 만들 수 있는 주문 수를 초과",
